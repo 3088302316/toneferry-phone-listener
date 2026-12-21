@@ -29,6 +29,8 @@
 
 ```
 Toneferry/
+├─ Toneferry.exe        # 上游音频采集/推流程序（v0.0.2，原样附带）
+├─ toneferry-icon.ico   # 快捷方式/窗口图标（上游图标去白角）
 ├─ gui.ps1              # Windows 启动器（PowerShell + WinForms）
 ├─ launch.vbs           # 无控制台启动 gui.ps1（wscript）
 ├─ ll/
@@ -42,22 +44,22 @@ Toneferry/
 └─ LICENSE
 ```
 
-> `Toneferry.exe`、`toneferry-icon.ico`、`qr.png` 等不进仓库，见 `.gitignore`。
+> 开箱即用：仓库已附带上游 **Toneferry.exe v0.0.2**（原样未修改）与由上游图标生成的 `toneferry-icon.ico`；`qr.png`、日志等运行期文件不入库。
 
 ## 环境要求
 
 - Windows 10 / 11
 - **Node.js ≥ 22**（`server.js` 使用 Node 内置的全局 `WebSocket` 客户端；开发测试用 v24.5.0）
-- 上游 **[Toneferry.exe v0.0.2](https://github.com/magicflower2/Toneferry/releases)**（放在项目根目录）
+- 上游音频核心 **[Toneferry.exe v0.0.2](https://github.com/magicflower2/Toneferry/releases)** —— 仓库已附带，无需另外下载
 - 可选：Python 3 + `qrcode` + `Pillow`（二维码）、`numpy`（图标脚本）
 
 ## 安装与使用
 
-1. 下载本仓库，解压到任意目录，例如 `F:\Tools\Toneferry`
-2. 到上游 [Releases](https://github.com/magicflower2/Toneferry/releases) 下载 `Toneferry.exe`（v0.0.2 已验证），放到同一目录
+1. 克隆或下载本仓库（ZIP 约 60 MB，已含 `Toneferry.exe`），解压到任意目录，例如 `F:\Tools\Toneferry`
+2. 确认根目录下有 `Toneferry.exe`（仓库自带 v0.0.2，无需另下）
 3. 安装 Node.js 22 及以上
 4. （可选）二维码：`pip install qrcode pillow`
-5. （可选）图标：先 `pip install pillow numpy`，再 `python tools/make-icon.py` 生成 `toneferry-icon.ico`
+5. （可选）重新生成图标：`pip install pillow numpy`，再 `python tools/make-icon.py`（仓库已附带 `toneferry-icon.ico`，可跳过）
 6. 创建桌面快捷方式（或直接双击 `launch.vbs`）：
    - 目标：`wscript.exe`
    - 参数：`"<你的目录>\launch.vbs"`
@@ -117,8 +119,8 @@ Content-Type: application/json
 
 ## 致谢与声明
 
-- 音频采集核心来自 [magicflower2/Toneferry](https://github.com/magicflower2/Toneferry)，其二进制与图标资源版权归原作者所有，**本仓库不包含**这些内容。
-- `tools/make-icon.py` 会在本地下载上游图标并把圆角外的白色背景做成透明，仅用于本机美化快捷方式。
+- 音频采集核心来自 [magicflower2/Toneferry](https://github.com/magicflower2/Toneferry)。为方便直接使用，仓库内附带了上游 v0.0.2 的 `Toneferry.exe`（原样未修改）以及由其 `public/icon.ico` 去除圆角白底后生成的 `toneferry-icon.ico`；相关版权归原作者所有。截至收录时上游仓库未声明开源许可证，若原作者认为不宜再分发，请提出，我们会立即移除。
+- `tools/make-icon.py` 会在本地重新下载上游图标并生成透明圆角版本，可用于更新图标。
 - 本项目仅适用于个人在可信局域网内使用，请勿将端口暴露到公网。
 
 ## 许可证

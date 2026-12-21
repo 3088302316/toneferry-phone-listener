@@ -1,8 +1,4 @@
-# 上游二进制（请自行从 magicflower2/Toneferry releases 下载）
-Toneferry.exe
-
-# 本地生成/运行期产物
-toneferry-icon.ico
+# 运行期产物（本地生成）
 tools/_official_icon.ico
 qr.png
 gui.err
