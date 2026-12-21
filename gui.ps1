@@ -6,23 +6,18 @@ $ErrorActionPreference = 'SilentlyContinue'
 $dir = $PSScriptRoot
 if (-not $dir) { $dir = Split-Path -Parent $MyInvocation.MyCommand.Path }
 
-# 找 Node.js（Toneferry 的网页服务 server.js 需要 Node 22+）
+# 找 Node.js（Toneferry 的网页服务 server.js 需要 Node 22+）；安装版优先用随程序附带的 node.exe
 $nodeExe = $null
-$nc = Get-Command node.exe -ErrorAction SilentlyContinue
-if ($nc) { $nodeExe = $nc.Source }
+$bundledNode = Join-Path $dir 'node.exe'
+if (Test-Path -LiteralPath $bundledNode) { $nodeExe = $bundledNode }
+if (-not $nodeExe) {
+    $nc = Get-Command node.exe -ErrorAction SilentlyContinue
+    if ($nc) { $nodeExe = $nc.Source }
+}
 if (-not $nodeExe) {
     foreach ($cand in @("$env:ProgramFiles\nodejs\node.exe", "$env:LOCALAPPDATA\Programs\nodejs\node.exe")) {
         if (Test-Path -LiteralPath $cand) { $nodeExe = $cand; break }
     }
-}
-
-# 找 Python（仅用于生成二维码，可选；需要 qrcode + Pillow）
-$pyExe = $null
-if ($env:PHONE_LISTENER_PYTHON -and (Test-Path -LiteralPath $env:PHONE_LISTENER_PYTHON)) {
-    $pyExe = $env:PHONE_LISTENER_PYTHON
-} else {
-    $pc = Get-Command python.exe -ErrorAction SilentlyContinue
-    if ($pc) { $pyExe = $pc.Source }
 }
 
 $webPort = 3089
@@ -223,7 +218,6 @@ $pic.Size = New-Object System.Drawing.Size(200, 200)
 $pic.Location = New-Object System.Drawing.Point(80, 158)
 $pic.BackColor = [System.Drawing.Color]::White
 $pic.SizeMode = 'Zoom'
-if (-not $pyExe) { $pic.Visible = $false }
 $form.Controls.Add($pic)
 
 $lblHint = New-Object System.Windows.Forms.Label
@@ -297,20 +291,26 @@ function Update-Ui {
             if ($script:qrIp -ne $ip) {
                 $script:qrIp = $ip
                 $url = 'http://' + $ip + ':' + $webPort + '/'
-                if ($pyExe) {
-                    Remove-Item -LiteralPath $png -Force -ErrorAction SilentlyContinue
-                    Start-Process -FilePath $pyExe -ArgumentList @((Join-Path $dir 'll\makeqr.py'), $url, $png) -WorkingDirectory (Join-Path $dir 'll') -WindowStyle Hidden
-                    $script:qrPending = $true
-                }
+                $script:qrPending = $true
             }
         } elseif (-not $lblUrl.Text) {
             $lblUrl.Text = '（未找到局域网地址）'
         }
     }
-    # 二维码后台生成，完成后下一拍载入
-    if ($script:qrPending -and (Test-Path -LiteralPath $png)) {
+    # 二维码由 Node 服务实时生成（/api/qr.png），取回后显示；不依赖 Python
+    if ($script:qrPending -and $script:qrIp -and (Test-Listening $webPort)) {
         try {
-            $pic.Image = [System.Drawing.Image]::FromFile($png)
+            $qurl = 'http://127.0.0.1:' + $webPort + '/api/qr.png?url=' + [uri]::EscapeDataString('http://' + $script:qrIp + ':' + $webPort + '/')
+            $req = [System.Net.HttpWebRequest]::Create($qurl)
+            $req.Proxy = $null
+            $req.Timeout = 800
+            $req.ReadWriteTimeout = 800
+            $resp = $req.GetResponse()
+            $ms = New-Object System.IO.MemoryStream
+            $resp.GetResponseStream().CopyTo($ms)
+            $resp.Close()
+            $ms.Position = 0
+            $pic.Image = [System.Drawing.Image]::FromStream($ms)
             $script:qrPending = $false
         } catch {}
     }

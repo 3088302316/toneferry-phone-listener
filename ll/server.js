@@ -5,6 +5,64 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const zlib = require('zlib');
+const qrcode = require('./qrcode.js');
+
+// ---------------- 纯 JS 生成二维码 PNG（不依赖 Python） ----------------
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const t = Buffer.from(type, 'ascii');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+  return Buffer.concat([len, t, data, crc]);
+}
+function makeQrPng(text, scale) {
+  const qr = qrcode(0, 'M');
+  qr.addData(text);
+  qr.make();
+  const count = qr.getModuleCount();
+  const margin = 2;
+  const size = (count + margin * 2) * scale;
+  const stride = size + 1;
+  const raw = Buffer.alloc(stride * size);
+  for (let y = 0; y < size; y++) {
+    const base = y * stride;
+    raw[base] = 0; // filter: none
+    const my = Math.floor(y / scale) - margin;
+    for (let x = 0; x < size; x++) {
+      const mx = Math.floor(x / scale) - margin;
+      const dark = mx >= 0 && my >= 0 && mx < count && my < count && qr.isDark(my, mx);
+      raw[base + 1 + x] = dark ? 0 : 255;
+    }
+  }
+  const idat = zlib.deflateSync(raw, { level: 9 });
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8;  // bit depth
+  ihdr[9] = 0;  // color type: grayscale
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', idat),
+    pngChunk('IEND', Buffer.alloc(0))
+  ]);
+}
 
 const ROOT = __dirname;
 const PORT = Number(process.env.PORT || 3089);
@@ -100,6 +158,23 @@ function parseWsFrame(buf) {
 // ---------------- HTTP ----------------
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
+
+  if (urlPath === '/api/qr.png') {
+    let text = '';
+    try { text = new URL(req.url, 'http://localhost').searchParams.get('url') || ''; } catch (e) {}
+    if (!text || text.length > 300) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('url required');
+    }
+    try {
+      const png = makeQrPng(text, 6);
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+      return res.end(png);
+    } catch (e) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('qr error');
+    }
+  }
 
   if (urlPath === '/api/config') {
     if (req.method === 'OPTIONS') {
