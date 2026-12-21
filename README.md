@@ -30,7 +30,8 @@
 | 内置二维码 | 由 Node 服务实时生成 PNG（`/api/qr.png`），**不依赖 Python**；手机扫一下即可打开页面 |
 | 兼容非 HTTPS | 浏览器只在安全上下文（HTTPS / localhost）提供 AudioWorklet；通过局域网 `http://192.168.x.x:3089` 访问时页面自动回退到 **ScriptProcessor**，缓冲逻辑完全相同 |
 | 状态可视 | 页面实时显示：当前缓冲（ms）、采样率/声道、欠载次数、丢弃帧数、电平条；窗口显示 `● 运行中` |
-| 稳定性 | 单实例（重复双击只激活已有窗口）；服务掉线 1 秒内自动拉起；页面断线 2 秒自动重连；防息屏（Wake Lock） |
+| 防锁屏掉线 | 点击「开始收听」后页面自动申请屏幕常亮：安全上下文用 Wake Lock API；局域网 HTTP 下 Wake Lock 不可用时，用内置 NoSleep.js（循环静音微视频）阻止手机自动锁屏，避免锁屏后页面被挂起断流 |
+| 稳定性 | 单实例（重复双击只激活已有窗口）；服务掉线 1 秒内自动拉起；页面断线 2 秒自动重连 |
 | 规范卸载 | 控制面板「应用和功能」里可卸载：停服务 → 删快捷方式 → 删安装目录 |
 
 ## 目录结构
@@ -45,7 +46,8 @@ Toneferry/
 ├─ ll/
 │  ├─ server.js         # 静态页 + /api/config + /api/qr.png + WebSocket 反向代理（3089 → 30880）
 │  ├─ player.html       # 手机播放页（AudioWorklet + ScriptProcessor 双引擎）
-│  └─ qrcode.js         # 二维码编码库（qrcode-generator, MIT）
+│  ├─ qrcode.js         # 二维码编码库（qrcode-generator, MIT）
+│  └─ NoSleep.min.js    # 屏幕常亮兜底（NoSleep.js v0.12.0, MIT）
 ├─ installer/
 │  ├─ installer.cs      # 单文件安装器源码（C# WinForms）
 │  └─ build.ps1         # 一键重新打包构建脚本
@@ -137,6 +139,7 @@ GET  /api/qr.png?url=http%3A%2F%2F192.168.8.186%3A3089%2F
 - [magicflower2/Toneferry](https://github.com/magicflower2/Toneferry)：音频采集核心。仓库内附带的 `Toneferry.exe` 为其 v0.0.2 原版二进制（未修改），`toneferry-icon.ico` 由其图标去除圆角白底后生成；版权归原作者所有。截至收录时上游未声明开源许可证，若原作者认为不宜再分发，请提出，我们会立即移除。
 - [Node.js](https://nodejs.org/) v24.5.0：运行时（MIT 及第三方许可，全文见 `LICENSE-node.txt`），安装包内附带官方 `node.exe`，源码仓库不包含。
 - [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) by Kazuhiko Arase（MIT）：`ll/qrcode.js`。
+- [NoSleep.js](https://github.com/richtr/NoSleep.js) v0.12.0 by Rich Tibbett（MIT）：`ll/NoSleep.min.js`，用于非 HTTPS 页面的防锁屏兜底。
 - 本项目仅适用于个人在可信局域网内使用，请勿将端口暴露到公网。
 
 ## 许可证

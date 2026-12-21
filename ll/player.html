@@ -197,6 +197,9 @@ class PhonePlayer extends AudioWorkletProcessor {
 registerProcessor('phone-player', PhonePlayer);
   </script>
 
+<!-- 屏幕常亮兜底：非 HTTPS 页面没有 Wake Lock API 时，用隐藏循环微视频阻止自动锁屏 -->
+<script src="./NoSleep.min.js"></script>
+
 <script>
 const $ = (id) => document.getElementById(id);
 const RATE = 48000;
@@ -404,6 +407,17 @@ function connect() {
   ws.onerror = () => { $('status').textContent = '连接出错（确认电脑端在运行）'; };
 }
 
+let noSleep = null;
+function enableNoSleep() {
+  try {
+    if (!noSleep && typeof NoSleep === 'function') noSleep = new NoSleep();
+    if (noSleep) noSleep.enable();
+  } catch (e) {}
+}
+function disableNoSleep() {
+  try { if (noSleep) noSleep.disable(); } catch (e) {}
+}
+
 async function acquireWakeLock() {
   try {
     if ('wakeLock' in navigator) {
@@ -413,7 +427,10 @@ async function acquireWakeLock() {
   } catch (e) {}
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && running && !wakeLock) acquireWakeLock();
+  if (document.visibilityState === 'visible' && running) {
+    if (!wakeLock) acquireWakeLock();
+    enableNoSleep();
+  }
 });
 
 $('btnStart').addEventListener('click', async () => {
@@ -429,6 +446,7 @@ $('btnStart').addEventListener('click', async () => {
   running = true;
   $('btnStart').disabled = true;
   acquireWakeLock();
+  enableNoSleep();
   connect();
   $('status').textContent = '连接中…';
 });
@@ -440,6 +458,7 @@ $('btnStop').addEventListener('click', async () => {
   if (player) player.reset();
   if (ctx && ctx.state === 'running') { try { await ctx.suspend(); } catch (e) {} }
   if (wakeLock) { try { await wakeLock.release(); } catch (e) {} wakeLock = null; }
+  disableNoSleep();
   $('status').textContent = '已停止';
   $('buf').textContent = '—';
   $('level').style.width = '0%';
