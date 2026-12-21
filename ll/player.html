@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0F0F23">
+<title>低延迟听筒 · Toneferry</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 18px 16px 32px;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #0F0F23; color: #E8EAF6; -webkit-text-size-adjust: 100%;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #8E93B5; font-size: 13px; margin: 0 0 16px; }
+  .card { background: #171830; border: 1px solid #24274A; border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  button {
+    width: 100%; border: 0; border-radius: 12px; padding: 14px; font-size: 17px;
+    font-weight: 700; color: #0F0F23; background: #6EE7B7; margin-bottom: 10px;
+  }
+  button.ghost { background: #24274A; color: #E8EAF6; font-weight: 600; padding: 11px; font-size: 15px; }
+  button:disabled { opacity: 0.45; }
+  .row { display: flex; align-items: center; gap: 10px; margin: 8px 0; font-size: 14px; }
+  .row label { color: #8E93B5; }
+  select {
+    flex: 1; background: #0F0F23; color: #E8EAF6; border: 1px solid #2C2F58;
+    border-radius: 9px; padding: 8px;
+  }
+  #status { font-size: 14px; color: #A9B0D6; margin: 6px 0 0; min-height: 20px; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stat { background: #12132A; border-radius: 10px; padding: 10px; }
+  .stat .k { color: #8E93B5; font-size: 12px; }
+  .stat .v { font-size: 17px; font-weight: 700; margin-top: 2px; }
+  .bar { height: 7px; background: #1D2045; border-radius: 6px; overflow: hidden; margin-top: 10px; }
+  .bar > i { display: block; height: 100%; width: 0%; background: #6EE7B7; transition: width 80ms linear; }
+  .hint { color: #7F86AD; font-size: 12px; line-height: 1.6; margin: 10px 0 0; }
+</style>
+</head>
+<body>
+  <h1>低延迟听筒</h1>
+  <p class="sub">Toneferry 音频流 · 自管缓冲（目标延迟可调）</p>
+
+  <div class="card">
+    <button id="btnStart">开始收听</button>
+    <button id="btnStop" class="ghost">停止</button>
+    <div class="row">
+      <label for="target">目标缓冲</label>
+      <select id="target">
+        <option value="20" selected>20 ms（默认）</option>
+        <option value="35">35 ms</option>
+        <option value="50">50 ms</option>
+        <option value="80">80 ms</option>
+        <option value="120">120 ms</option>
+        <option value="200">200 ms（网络差时）</option>
+      </select>
+    </div>
+    <p id="status">未开始</p>
+  </div>
+
+  <div class="card">
+    <div class="stats">
+      <div class="stat"><div class="k">当前缓冲</div><div class="v" id="buf">—</div></div>
+      <div class="stat"><div class="k">采样率 / 声道</div><div class="v" id="fmt">—</div></div>
+      <div class="stat"><div class="k">欠载次数</div><div class="v" id="under">0</div></div>
+      <div class="stat"><div class="k">丢弃帧数</div><div class="v" id="drops">0</div></div>
+    </div>
+    <div class="bar"><i id="level"></i></div>
+    <p class="hint">
+      默认 20 ms。缓冲高于目标会轻微加速把多余数据吃掉，低于目标则补静音；
+      卡顿就把目标调大（35 → 50 → 80 → 200），延迟太高就调小。
+      手机下拉框和电脑窗口里的“目标缓冲”是同一个设置，两边改都生效。
+    </p>
+    <p class="hint" id="targetNow">当前目标缓冲：20 ms</p>
+    <p class="hint" id="mode">播放方式：—</p>
+  </div>
+
+  <!-- 播放器核心：AudioWorklet 版（安全上下文可用时优先） -->
+  <script id="worklet-code" type="text/plain">
+const RATE = 48000;
+const CAP = 96000;
+
+class PhonePlayer extends AudioWorkletProcessor {
+  constructor(opts) {
+    super();
+    const po = (opts && opts.processorOptions) || {};
+    this.L = new Float32Array(CAP);
+    this.R = new Float32Array(CAP);
+    this.w = 0;
+    this.r = 0;
+    this.size = 0;
+    this.target = Math.round((po.targetMs || 20) * RATE / 1000);
+    this.started = false;
+    this.underruns = 0;
+    this.drops = 0;
+    this.wasSilent = false;
+    this.sinceStats = 0;
+    this.level = 0;
+
+    this.port.onmessage = (e) => {
+      const d = e.data;
+      if (d instanceof ArrayBuffer) {
+        this.push(new Float32Array(d));
+      } else if (d && d.type === 'target') {
+        this.target = Math.round(d.ms * RATE / 1000);
+      } else if (d && d.type === 'reset') {
+        this.w = 0; this.r = 0; this.size = 0;
+        this.started = false; this.underruns = 0; this.drops = 0;
+      }
+    };
+  }
+
+  push(src) {
+    const frames = src.length >> 1;
+    if (!frames) return;
+    if (this.size + frames > CAP) {
+      const over = Math.ceil(this.size + frames - CAP);
+      this.r = (this.r + over) % CAP;
+      this.size -= over;
+      this.drops += over;
+    }
+    for (let i = 0; i < frames; i++) {
+      this.L[this.w] = src[i * 2];
+      this.R[this.w] = src[i * 2 + 1];
+      this.w = (this.w + 1) % CAP;
+      this.size += 1;
+    }
+  }
+
+  process(inputs, outputs) {
+    const out = outputs[0];
+    const L = out[0];
+    const R = out[1] || out[0];
+    const n = L.length;
+
+    if (!this.started) {
+      if (this.size >= this.target) {
+        this.started = true;
+        this.wasSilent = false;
+      } else {
+        L.fill(0); R.fill(0);
+        return true;
+      }
+    }
+
+    let step = 1;
+    const err = this.size - this.target;
+    if (this.size > this.target * 4) {
+      const drop = Math.floor(this.size - this.target);
+      this.r = (this.r + drop) % CAP;
+      this.size -= drop;
+      this.drops += drop;
+    } else {
+      step = 1 + Math.max(-0.004, Math.min(0.004, err / (RATE * 6)));
+    }
+
+    let peak = 0;
+    for (let i = 0; i < n; i++) {
+      if (this.size >= 2) {
+        const base = Math.floor(this.r);
+        const i0 = base % CAP;
+        const i1 = (i0 + 1) % CAP;
+        const frac = this.r - base;
+        const l = this.L[i0] * (1 - frac) + this.L[i1] * frac;
+        const rr = this.R[i0] * (1 - frac) + this.R[i1] * frac;
+        L[i] = l; R[i] = rr;
+        const a = Math.max(Math.abs(l), Math.abs(rr));
+        if (a > peak) peak = a;
+        this.r += step;
+        if (this.r >= CAP) this.r -= CAP;
+        this.size -= step;
+        this.wasSilent = false;
+      } else {
+        L[i] = 0; R[i] = 0;
+        if (!this.wasSilent) { this.underruns += 1; this.wasSilent = true; }
+      }
+    }
+    if (this.size < 0) this.size = 0;
+
+    this.level = Math.max(this.level * 0.9, peak);
+    this.sinceStats += n;
+    if (this.sinceStats >= 2400) {
+      this.port.postMessage({
+        type: 'stats',
+        buffered: Math.round(this.size),
+        ms: Math.round(this.size / RATE * 1000),
+        underruns: this.underruns,
+        drops: this.drops,
+        level: this.level
+      });
+      this.sinceStats = 0;
+    }
+    return true;
+  }
+}
+registerProcessor('phone-player', PhonePlayer);
+  </script>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const RATE = 48000;
+const CAP = 96000;
+let ctx = null, player = null, ws = null, running = false, targetMs = 20, wakeLock = null;
+let serverTarget = null;
+
+// ---------- ScriptProcessor 兼容实现（非 HTTPS 页面下 AudioWorklet 不可用时） ----------
+function createFallbackPlayer(audioCtx, targetMsInit) {
+  const L = new Float32Array(CAP);
+  const R = new Float32Array(CAP);
+  let w = 0, r = 0, size = 0;
+  let target = Math.round(targetMsInit * RATE / 1000);
+  let started = false, underruns = 0, drops = 0, wasSilent = false, sinceStats = 0, level = 0;
+
+  const sp = audioCtx.createScriptProcessor(512, 0, 2);
+  sp.onaudioprocess = (ev) => {
+    const outL = ev.outputBuffer.getChannelData(0);
+    const outR = ev.outputBuffer.getChannelData(1) || outL;
+    const n = outL.length;
+
+    if (!started) {
+      if (size >= target) { started = true; wasSilent = false; }
+      else { outL.fill(0); outR.fill(0); return; }
+    }
+
+    let step = 1;
+    const err = size - target;
+    if (size > target * 4) {
+      const drop = Math.floor(size - target);
+      r = (r + drop) % CAP;
+      size -= drop;
+      drops += drop;
+    } else {
+      step = 1 + Math.max(-0.004, Math.min(0.004, err / (RATE * 6)));
+    }
+
+    let peak = 0;
+    for (let i = 0; i < n; i++) {
+      if (size >= 2) {
+        const base = Math.floor(r);
+        const i0 = base % CAP;
+        const i1 = (i0 + 1) % CAP;
+        const frac = r - base;
+        const l = L[i0] * (1 - frac) + L[i1] * frac;
+        const rr = R[i0] * (1 - frac) + R[i1] * frac;
+        outL[i] = l; outR[i] = rr;
+        const a = Math.max(Math.abs(l), Math.abs(rr));
+        if (a > peak) peak = a;
+        r += step;
+        if (r >= CAP) r -= CAP;
+        size -= step;
+        wasSilent = false;
+      } else {
+        outL[i] = 0; outR[i] = 0;
+        if (!wasSilent) { underruns += 1; wasSilent = true; }
+      }
+    }
+    if (size < 0) size = 0;
+
+    level = Math.max(level * 0.9, peak);
+    sinceStats += n;
+    if (sinceStats >= 2400) {
+      sinceStats = 0;
+      if (p.onstats) {
+        p.onstats({
+          type: 'stats',
+          buffered: Math.round(size),
+          ms: Math.round(size / RATE * 1000),
+          underruns: underruns,
+          drops: drops,
+          level: level
+        });
+      }
+    }
+  };
+
+  const p = {
+    kind: 'script',
+    onstats: null,
+    node: sp,
+    push: (ab) => {
+      const src = new Float32Array(ab);
+      const frames = src.length >> 1;
+      if (!frames) return;
+      if (size + frames > CAP) {
+        const over = Math.ceil(size + frames - CAP);
+        r = (r + over) % CAP;
+        size -= over;
+        drops += over;
+      }
+      for (let i = 0; i < frames; i++) {
+        L[w] = src[i * 2];
+        R[w] = src[i * 2 + 1];
+        w = (w + 1) % CAP;
+        size += 1;
+      }
+    },
+    setTarget: (ms) => { target = Math.round(ms * RATE / 1000); },
+    reset: () => { w = 0; r = 0; size = 0; started = false; underruns = 0; drops = 0; }
+  };
+  sp.connect(audioCtx.destination);
+  return p;
+}
+
+function showStats(m) {
+  if (running && $('status').textContent.indexOf('播放中') < 0) $('status').textContent = '播放中';
+  $('buf').textContent = m.ms + ' ms';
+  $('under').textContent = String(m.underruns);
+  $('drops').textContent = String(m.drops);
+  $('level').style.width = Math.min(100, Math.round((m.level || 0) * 140)) + '%';
+}
+
+async function createWorkletPlayer() {
+  const code = $('worklet-code').textContent;
+  const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+  await ctx.audioWorklet.addModule(url);
+  const node = new AudioWorkletNode(ctx, 'phone-player', {
+    numberOfInputs: 0,
+    numberOfOutputs: 1,
+    outputChannelCount: [2],
+    processorOptions: { targetMs }
+  });
+  node.connect(ctx.destination);
+  const p = {
+    kind: 'worklet',
+    onstats: null,
+    node: node,
+    push: (ab) => node.port.postMessage(ab),
+    setTarget: (ms) => node.port.postMessage({ type: 'target', ms }),
+    reset: () => node.port.postMessage({ type: 'reset' })
+  };
+  node.port.onmessage = (ev) => {
+    if (ev.data && ev.data.type === 'stats' && p.onstats) p.onstats(ev.data);
+  };
+  return p;
+}
+
+async function ensureAudio() {
+  if (ctx && player) return;
+  ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' });
+  let p = null;
+  if (ctx.audioWorklet) {
+    try { p = await createWorkletPlayer(); } catch (e) { p = null; }
+  }
+  if (!p) p = createFallbackPlayer(ctx, targetMs);
+  p.onstats = showStats;
+  player = p;
+  $('mode').textContent = '播放方式：' + (p.kind === 'worklet' ? 'AudioWorklet（低延迟）' : 'ScriptProcessor 兼容模式（当前页面非 HTTPS）');
+  p.setTarget(targetMs);
+}
+
+function applyTarget(ms, fromLocal) {
+  targetMs = ms;
+  const sel = $('target');
+  const opt = Array.from(sel.options).find((o) => Number(o.value) === ms);
+  if (opt) sel.value = String(ms);
+  const now = $('targetNow');
+  if (now) now.textContent = '当前目标缓冲：' + ms + ' ms' + (fromLocal ? '' : '（电脑端已修改）');
+  if (player) player.setTarget(ms);
+}
+
+async function syncConfig() {
+  try {
+    const r = await fetch('/api/config', { cache: 'no-store' });
+    const cfg = await r.json();
+    const ms = Number(cfg.targetMs);
+    if (Number.isFinite(ms) && ms !== serverTarget) {
+      const first = serverTarget === null;
+      serverTarget = ms;
+      applyTarget(ms, first ? true : false);
+    }
+  } catch (e) { /* ignore */ }
+}
+syncConfig();
+setInterval(syncConfig, 1500);
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}/audio`);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => {
+    if (player) player.reset();
+    $('status').textContent = '已连接，缓冲中…';
+    try { ws.send(JSON.stringify({ type: 'get-config' })); } catch (e) {}
+  };
+  ws.onmessage = (ev) => {
+    if (typeof ev.data === 'string') {
+      try {
+        const m = JSON.parse(ev.data);
+        if (m.type === 'audio-config') {
+          $('fmt').textContent = Math.round(m.sampleRate / 1000) + ' kHz / ' + m.channels + ' 声道';
+        }
+      } catch (e) {}
+      return;
+    }
+    if (player && ev.data instanceof ArrayBuffer) player.push(ev.data);
+  };
+  ws.onclose = () => {
+    if (running) {
+      $('status').textContent = '连接断开，2 秒后重连…';
+      setTimeout(() => { if (running) connect(); }, 2000);
+    }
+  };
+  ws.onerror = () => { $('status').textContent = '连接出错（确认电脑端在运行）'; };
+}
+
+async function acquireWakeLock() {
+  try {
+    if ('wakeLock' in navigator) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    }
+  } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && running && !wakeLock) acquireWakeLock();
+});
+
+$('btnStart').addEventListener('click', async () => {
+  if (running) return;
+  targetMs = Number($('target').value);
+  try {
+    await ensureAudio();
+    if (ctx.state === 'suspended') await ctx.resume();
+  } catch (e) {
+    $('status').textContent = '音频初始化失败：' + (e.message || e);
+    return;
+  }
+  running = true;
+  $('btnStart').disabled = true;
+  acquireWakeLock();
+  connect();
+  $('status').textContent = '连接中…';
+});
+
+$('btnStop').addEventListener('click', async () => {
+  running = false;
+  $('btnStart').disabled = false;
+  if (ws) { ws.onclose = null; try { ws.close(); } catch (e) {} ws = null; }
+  if (player) player.reset();
+  if (ctx && ctx.state === 'running') { try { await ctx.suspend(); } catch (e) {} }
+  if (wakeLock) { try { await wakeLock.release(); } catch (e) {} wakeLock = null; }
+  $('status').textContent = '已停止';
+  $('buf').textContent = '—';
+  $('level').style.width = '0%';
+});
+
+$('target').addEventListener('change', async () => {
+  const ms = Number($('target').value);
+  serverTarget = ms;
+  applyTarget(ms, true);
+  try {
+    await fetch('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetMs: ms })
+    });
+  } catch (e) {}
+});
+</script>
+</body>
+</html>
