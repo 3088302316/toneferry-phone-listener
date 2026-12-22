@@ -75,6 +75,7 @@ static class AudioSink
 
     static int Main(string[] args)
     {
+        try { Console.OutputEncoding = System.Text.Encoding.UTF8; } catch (Exception) { }
         int rate = 48000, channels = 1, bits = 16, chunkMs = 20, nbuf = 8;
         string device = null;
         int devIndex = -1;
@@ -169,9 +170,10 @@ static class AudioSink
             Marshal.Copy(data, 0, datas[cur], got);
             WAVEHDR hw = (WAVEHDR)Marshal.PtrToStructure(hdrs[cur], typeof(WAVEHDR));
             hw.dwBufferLength = (uint)got;
-            hw.dwFlags = 0;
+            hw.dwFlags = 0x00000002; // WHDR_PREPARED（不能清零，否则 waveOutWrite 返回 WAVERR_UNPREPARED）
             Marshal.StructureToPtr(hw, hdrs[cur], false);
-            waveOutWrite(hwo, hdrs[cur], (uint)hdrSize);
+            uint wres = waveOutWrite(hwo, hdrs[cur], (uint)hdrSize);
+            if (wres != 0 && totalBytes == 0) { Console.Error.WriteLine("WRITE_FAILED|" + wres); return 4; }
             totalBytes += got;
             cur = (cur + 1) % nbuf;
         }

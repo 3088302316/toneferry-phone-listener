@@ -1,9 +1,9 @@
-# 构建单文件安装包 PhoneListener-Setup-<版本>.exe
+﻿# 构建单文件安装包 PhoneListener-Setup-<版本>.exe
 # 依赖：Windows 自带的 .NET Framework 4.x 编译器 csc.exe（无需 Visual Studio）、项目根目录里已有的 Toneferry.exe 与 node.exe
 # 用法（在项目根目录执行）：
 #   powershell -ExecutionPolicy Bypass -File installer\build.ps1
 param(
-    [string]$Version = '1.1.0',
+    [string]$Version = '1.1.1',
     [string]$NodeExe = ''
 )
 $ErrorActionPreference = 'Stop'

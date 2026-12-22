@@ -15,7 +15,7 @@
 
 | 方式 | 适合谁 | 说明 |
 |---|---|---|
-| **单文件安装包（推荐）** | 只想直接用 | 下载 `PhoneListener-Setup-1.1.0.exe`（见 [Releases](https://github.com/3088302316/toneferry-phone-listener/releases)），双击 → 点「开始安装」→「完成并启动」。**无需另装 Node.js 或 Python**，全部依赖已打进安装包 |
+| **单文件安装包（推荐）** | 只想直接用 | 下载 `PhoneListener-Setup-1.1.1.exe`（见 [Releases](https://github.com/3088302316/toneferry-phone-listener/releases)），双击 → 点「开始安装」→「完成并启动」。**无需另装 Node.js 或 Python**，全部依赖已打进安装包 |
 | 源码运行 | 想看代码 / 改代码 | 克隆仓库，安装 Node.js 22+ 后直接运行 `launch.vbs`（仓库里已附带 `Toneferry.exe`） |
 
 ## 功能特性
@@ -65,7 +65,7 @@ Toneferry/
 
 ## 方式一：单文件安装包
 
-1. 到 [Releases](https://github.com/3088302316/toneferry-phone-listener/releases) 下载 `PhoneListener-Setup-1.1.0.exe`（约 54 MB）
+1. 到 [Releases](https://github.com/3088302316/toneferry-phone-listener/releases) 下载 `PhoneListener-Setup-1.1.1.exe`（约 54 MB）
 2. 双击运行 → 选择安装目录（默认 `%LOCALAPPDATA%\Programs\ToneferryPhoneListener`，无需管理员权限）→ 点「开始安装」
 3. 安装完成会创建：
    - 桌面快捷方式 **手机听筒**、开始菜单快捷方式 **手机听筒**
