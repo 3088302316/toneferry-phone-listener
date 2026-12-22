@@ -111,6 +111,12 @@ function makeQrPng(text, scale) {
   ]);
 }
 
+// ---------------- 诊断日志（ll/server.log） ----------------
+const LOG_FILE = path.join(ROOT, 'server.log');
+function log(msg) {
+  try { fs.appendFileSync(LOG_FILE, new Date().toISOString() + ' ' + msg + '\n'); } catch (e) {}
+}
+
 // ---------------- 最小 WebSocket 帧处理（服务端 → 浏览器） ----------------
 function wsAccept(key) {
   return crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
@@ -243,6 +249,7 @@ function handleHttp(req, res) {
 // ---------------- WebSocket：/audio → Toneferry ----------------
 function handleAudioUpgrade(req, socket, head) {
   if (!wsHandshake(req, socket)) return;
+  log('audio ws connected from ' + req.socket.remoteAddress);
 
   let upstream;
   try {
@@ -292,6 +299,10 @@ function handleAudioUpgrade(req, socket, head) {
 // ---------------- WebSocket：/mic ← 手机麦克风 PCM(int16 mono 48k) → audiosink.exe → 虚拟声卡 ----------------
 function handleMicUpgrade(req, socket, head) {
   if (!wsHandshake(req, socket)) return;
+  const remote = req.socket.remoteAddress;
+  log('mic ws connected from ' + remote);
+  let micBytes = 0;
+  let micFrames = 0;
 
   let sink = null;
   let sinkReady = false;
@@ -318,6 +329,7 @@ function handleMicUpgrade(req, socket, head) {
       outBuf = outBuf.slice(nl + 1);
       if (line.indexOf('READY|') === 0) {
         sinkReady = true;
+        log('mic sink READY: ' + line);
         status({ type: 'mic-status', ok: true, device: SINK_DEVICE });
         for (const b of pending) { try { sink.stdin.write(b); } catch (e) {} }
         pending = [];
@@ -328,13 +340,14 @@ function handleMicUpgrade(req, socket, head) {
   sink.stderr.on('data', (d) => {
     errBuf += d.toString('utf8');
     if (errBuf.indexOf('DEVICE_NOT_FOUND') >= 0) {
+      log('mic sink DEVICE_NOT_FOUND: ' + errBuf.trim());
       status({ type: 'mic-status', ok: false, error: '找不到虚拟音频设备「' + SINK_DEVICE + '」，请先安装 VB-Cable（重启后生效）' });
     } else if (errBuf.indexOf('OPEN_FAILED') >= 0) {
       status({ type: 'mic-status', ok: false, error: '打开虚拟音频设备失败（可能被其他程序独占）' });
     }
   });
-  sink.on('error', () => { status({ type: 'mic-status', ok: false, error: '无法运行 audiosink.exe' }); });
-  sink.on('exit', () => { sinkReady = false; });
+  sink.on('error', () => { log('mic sink spawn error'); status({ type: 'mic-status', ok: false, error: '无法运行 audiosink.exe' }); });
+  sink.on('exit', (code) => { log('mic sink exit code=' + code + ' bytes=' + micBytes + ' frames=' + micFrames); sinkReady = false; });
   sink.stdin.on('error', () => {});
 
   function closeSink() {
@@ -356,6 +369,8 @@ function handleMicUpgrade(req, socket, head) {
       if (f.opcode === 8) { try { socket.end(); } catch (e) {} return; }
       if (f.opcode === 9) { sendWsFrame(socket, 10, f.payload); continue; }
       if (f.opcode === 2) {
+        micFrames++;
+        micBytes += f.payload.length;
         if (sinkReady && sink) {
           try { sink.stdin.write(f.payload); } catch (e) {}
         } else if (pending.length < 30) {
@@ -365,7 +380,7 @@ function handleMicUpgrade(req, socket, head) {
     }
   });
   socket.on('error', () => {});
-  socket.on('close', closeSink);
+  socket.on('close', () => { log('mic ws closed from ' + remote + ' frames=' + micFrames + ' bytes=' + micBytes); closeSink(); });
 }
 
 // ---------------- 启动 HTTPS 服务 ----------------
@@ -387,6 +402,7 @@ server.on('upgrade', (req, socket, head) => {
 });
 server.on('tlsClientError', () => {});
 server.listen(PORT, '0.0.0.0', () => {
+  log('server listening https :' + PORT);
   console.log('手机听筒服务已启动（HTTPS 端口 ' + PORT + '，默认目标缓冲 ' + targetMs + ' ms，音频上游 127.0.0.1:' + UPSTREAM_PORT + '）');
   for (const ip of lanIPs()) console.log('  手机访问: https://' + ip + ':' + PORT + '/');
 });
