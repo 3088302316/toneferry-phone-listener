@@ -1,14 +1,61 @@
-// 静态页 + 延迟配置 + WebSocket 反向代理（3089 → Toneferry 内部端口 30880）
-// 手机只访问 3089：页面、接口和音频流同源，3088 不再使用
-const http = require('http');
+// 手机听筒本地服务：HTTPS 静态页 + 配置 API + 二维码 + WebSocket（放音代理 / 手机麦克风）
+// 3089（HTTPS）对手机提供：播放页、/api/config、/api/qr.png、/audio（→ Toneferry 30880）、/mic（→ audiosink.exe）
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const zlib = require('zlib');
+const { spawn } = require('child_process');
 const qrcode = require('./qrcode.js');
 
-// ---------------- 纯 JS 生成二维码 PNG（不依赖 Python） ----------------
+const ROOT = __dirname;
+const PORT = Number(process.env.PORT || 3089);
+const UPSTREAM_PORT = Number(process.env.TONEFERRY_PORT || 30880);
+const PFX_PATH = process.env.PHONELISTENER_PFX || path.join(ROOT, 'cert', 'phonelistener.pfx');
+const PFX_PASS = process.env.PHONELISTENER_PFX_PASS || 'phonelistener';
+const SINK_EXE = process.env.PHONELISTENER_SINK || path.join(ROOT, 'audiosink.exe');
+const SINK_DEVICE = process.env.PHONELISTENER_SINK_DEVICE || 'CABLE Input';
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon'
+};
+
+let targetMs = Number(process.env.TARGET_MS || 20);
+function clampTarget(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  return Math.min(500, Math.max(10, Math.round(n)));
+}
+
+function lanIPs() {
+  const out = [];
+  const ifs = os.networkInterfaces();
+  for (const name of Object.keys(ifs)) {
+    for (const addr of ifs[name] || []) {
+      if (addr.family === 'IPv4' && !addr.internal) out.push(addr.address);
+    }
+  }
+  return out;
+}
+
+function sendJson(res, obj, code) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code || 200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Content-Type'
+  });
+  res.end(body);
+}
+
+// ---------------- 二维码 PNG（纯 JS：qrcode-generator + 自写灰度 PNG 编码） ----------------
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -42,7 +89,7 @@ function makeQrPng(text, scale) {
   const raw = Buffer.alloc(stride * size);
   for (let y = 0; y < size; y++) {
     const base = y * stride;
-    raw[base] = 0; // filter: none
+    raw[base] = 0;
     const my = Math.floor(y / scale) - margin;
     for (let x = 0; x < size; x++) {
       const mx = Math.floor(x / scale) - margin;
@@ -54,8 +101,8 @@ function makeQrPng(text, scale) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(size, 0);
   ihdr.writeUInt32BE(size, 4);
-  ihdr[8] = 8;  // bit depth
-  ihdr[9] = 0;  // color type: grayscale
+  ihdr[8] = 8;
+  ihdr[9] = 0;
   return Buffer.concat([
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
     pngChunk('IHDR', ihdr),
@@ -64,50 +111,10 @@ function makeQrPng(text, scale) {
   ]);
 }
 
-const ROOT = __dirname;
-const PORT = Number(process.env.PORT || 3089);
-const UPSTREAM_PORT = Number(process.env.TONEFERRY_PORT || 30880);
-const TYPES = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8'
-};
-
-let targetMs = Number(process.env.TARGET_MS || 20);
-function clampTarget(v) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return null;
-  return Math.min(500, Math.max(10, Math.round(n)));
-}
-
-function lanIPs() {
-  const out = [];
-  const ifs = os.networkInterfaces();
-  for (const name of Object.keys(ifs)) {
-    for (const addr of ifs[name] || []) {
-      if (addr.family === 'IPv4' && !addr.internal) out.push(addr.address);
-    }
-  }
-  return out;
-}
-
-function sendJson(res, obj, code) {
-  const body = JSON.stringify(obj);
-  res.writeHead(code || 200, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type'
-  });
-  res.end(body);
-}
-
 // ---------------- 最小 WebSocket 帧处理（服务端 → 浏览器） ----------------
 function wsAccept(key) {
   return crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
 }
-
 function sendWsFrame(sock, opcode, payload) {
   if (sock.destroyed || !sock.writable) return;
   const len = payload.length;
@@ -127,7 +134,6 @@ function sendWsFrame(sock, opcode, payload) {
   header[0] = 0x80 | opcode;
   try { sock.write(Buffer.concat([header, payload])); } catch (e) {}
 }
-
 function parseWsFrame(buf) {
   if (buf.length < 2) return null;
   const b0 = buf[0], b1 = buf[1];
@@ -155,13 +161,26 @@ function parseWsFrame(buf) {
   return { opcode, payload: Buffer.from(payload), total: off + maskLen + len };
 }
 
-// ---------------- HTTP ----------------
-const server = http.createServer((req, res) => {
+function wsHandshake(req, socket) {
+  const key = req.headers['sec-websocket-key'];
+  if (!key) { socket.destroy(); return false; }
+  socket.setNoDelay(true);
+  socket.write(
+    'HTTP/1.1 101 Switching Protocols\r\n' +
+    'Upgrade: websocket\r\n' +
+    'Connection: Upgrade\r\n' +
+    'Sec-WebSocket-Accept: ' + wsAccept(key) + '\r\n\r\n'
+  );
+  return true;
+}
+
+// ---------------- HTTP 路由 ----------------
+function handleHttp(req, res) {
   const urlPath = (req.url || '/').split('?')[0];
 
   if (urlPath === '/api/qr.png') {
     let text = '';
-    try { text = new URL(req.url, 'http://localhost').searchParams.get('url') || ''; } catch (e) {}
+    try { text = new URL(req.url, 'https://localhost').searchParams.get('url') || ''; } catch (e) {}
     if (!text || text.length > 300) {
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end('url required');
@@ -219,25 +238,11 @@ const server = http.createServer((req, res) => {
     });
     res.end(data);
   });
-});
+}
 
-// ---------------- WebSocket 代理：/audio → ws://127.0.0.1:UPSTREAM_PORT/audio ----------------
-server.on('upgrade', (req, socket, head) => {
-  const urlPath = (req.url || '/').split('?')[0];
-  if (urlPath !== '/audio') {
-    socket.end('HTTP/1.1 404 Not Found\r\n\r\n');
-    return;
-  }
-  const key = req.headers['sec-websocket-key'];
-  if (!key) { socket.destroy(); return; }
-
-  socket.setNoDelay(true);
-  socket.write(
-    'HTTP/1.1 101 Switching Protocols\r\n' +
-    'Upgrade: websocket\r\n' +
-    'Connection: Upgrade\r\n' +
-    'Sec-WebSocket-Accept: ' + wsAccept(key) + '\r\n\r\n'
-  );
+// ---------------- WebSocket：/audio → Toneferry ----------------
+function handleAudioUpgrade(req, socket, head) {
+  if (!wsHandshake(req, socket)) return;
 
   let upstream;
   try {
@@ -265,7 +270,7 @@ server.on('upgrade', (req, socket, head) => {
   };
 
   let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
-  const handle = (chunk) => {
+  socket.on('data', (chunk) => {
     buf = Buffer.concat([buf, chunk]);
     for (;;) {
       const f = parseWsFrame(buf);
@@ -279,14 +284,109 @@ server.on('upgrade', (req, socket, head) => {
         }
       }
     }
-  };
-  if (buf.length) handle(Buffer.alloc(0));
-  socket.on('data', handle);
+  });
   socket.on('error', () => { try { upstream.close(); } catch (e) {} });
   socket.on('close', () => { try { upstream.close(); } catch (e) {} });
-});
+}
 
+// ---------------- WebSocket：/mic ← 手机麦克风 PCM(int16 mono 48k) → audiosink.exe → 虚拟声卡 ----------------
+function handleMicUpgrade(req, socket, head) {
+  if (!wsHandshake(req, socket)) return;
+
+  let sink = null;
+  let sinkReady = false;
+  let pending = [];
+
+  function status(obj) {
+    sendWsFrame(socket, 1, Buffer.from(JSON.stringify(obj), 'utf8'));
+  }
+
+  try {
+    sink = spawn(SINK_EXE, ['--device', SINK_DEVICE, '--rate', '48000', '--channels', '1', '--bits', '16'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  } catch (e) {
+    status({ type: 'mic-status', ok: false, error: '启动 audiosink.exe 失败：' + e.message });
+    try { socket.end(); } catch (e2) {}
+    return;
+  }
+
+  let outBuf = '';
+  sink.stdout.on('data', (d) => {
+    outBuf += d.toString('utf8');
+    let nl;
+    while ((nl = outBuf.indexOf('\n')) >= 0) {
+      const line = outBuf.slice(0, nl).trim();
+      outBuf = outBuf.slice(nl + 1);
+      if (line.indexOf('READY|') === 0) {
+        sinkReady = true;
+        status({ type: 'mic-status', ok: true, device: SINK_DEVICE });
+        for (const b of pending) { try { sink.stdin.write(b); } catch (e) {} }
+        pending = [];
+      }
+    }
+  });
+  let errBuf = '';
+  sink.stderr.on('data', (d) => {
+    errBuf += d.toString('utf8');
+    if (errBuf.indexOf('DEVICE_NOT_FOUND') >= 0) {
+      status({ type: 'mic-status', ok: false, error: '找不到虚拟音频设备「' + SINK_DEVICE + '」，请先安装 VB-Cable（重启后生效）' });
+    } else if (errBuf.indexOf('OPEN_FAILED') >= 0) {
+      status({ type: 'mic-status', ok: false, error: '打开虚拟音频设备失败（可能被其他程序独占）' });
+    }
+  });
+  sink.on('error', () => { status({ type: 'mic-status', ok: false, error: '无法运行 audiosink.exe' }); });
+  sink.on('exit', () => { sinkReady = false; });
+  sink.stdin.on('error', () => {});
+
+  function closeSink() {
+    if (!sink) return;
+    const s = sink;
+    sink = null;
+    sinkReady = false;
+    try { s.stdin.end(); } catch (e) {}
+    setTimeout(() => { try { if (!s.killed) s.kill(); } catch (e) {} }, 1500);
+  }
+
+  let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
+  socket.on('data', (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    for (;;) {
+      const f = parseWsFrame(buf);
+      if (!f) break;
+      buf = buf.subarray(f.total);
+      if (f.opcode === 8) { try { socket.end(); } catch (e) {} return; }
+      if (f.opcode === 9) { sendWsFrame(socket, 10, f.payload); continue; }
+      if (f.opcode === 2) {
+        if (sinkReady && sink) {
+          try { sink.stdin.write(f.payload); } catch (e) {}
+        } else if (pending.length < 30) {
+          pending.push(f.payload);
+        }
+      }
+    }
+  });
+  socket.on('error', () => {});
+  socket.on('close', closeSink);
+}
+
+// ---------------- 启动 HTTPS 服务 ----------------
+let pfx;
+try {
+  pfx = fs.readFileSync(PFX_PATH);
+} catch (e) {
+  console.error('缺少 HTTPS 证书：' + PFX_PATH);
+  console.error('请通过启动器 gui.ps1 启动（首次会自动生成自签证书）。');
+  process.exit(1);
+}
+
+const server = https.createServer({ pfx, passphrase: PFX_PASS }, handleHttp);
+server.on('upgrade', (req, socket, head) => {
+  const urlPath = (req.url || '/').split('?')[0];
+  if (urlPath === '/audio') return handleAudioUpgrade(req, socket, head);
+  if (urlPath === '/mic') return handleMicUpgrade(req, socket, head);
+  socket.end('HTTP/1.1 404 Not Found\r\n\r\n');
+});
+server.on('tlsClientError', () => {});
 server.listen(PORT, '0.0.0.0', () => {
-  console.log('低延迟听筒已启动（端口 ' + PORT + '，默认目标缓冲 ' + targetMs + ' ms，音频上游 127.0.0.1:' + UPSTREAM_PORT + '）');
-  for (const ip of lanIPs()) console.log('  手机访问: http://' + ip + ':' + PORT + '/');
+  console.log('手机听筒服务已启动（HTTPS 端口 ' + PORT + '，默认目标缓冲 ' + targetMs + ' ms，音频上游 127.0.0.1:' + UPSTREAM_PORT + '）');
+  for (const ip of lanIPs()) console.log('  手机访问: https://' + ip + ':' + PORT + '/');
 });

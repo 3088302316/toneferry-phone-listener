@@ -12,7 +12,7 @@ namespace PhoneListenerSetup
     internal static class Program
     {
         public const string AppTitle = "手机听筒";
-        public const string Version = "1.0.1";
+        public const string Version = "1.1.0";
 
         public static string DefaultDir()
         {

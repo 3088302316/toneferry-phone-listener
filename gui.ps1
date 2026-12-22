@@ -25,6 +25,10 @@ $tfPort = 30880
 $env:TONEFERRY_NO_BROWSER = '1'
 $icoPath = Join-Path $dir 'toneferry-icon.ico'
 
+# 3089 现在是 HTTPS（自签证书）：本机发起的 API / 二维码请求忽略证书校验
+[System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+
 # 单实例：第二次双击只把已有窗口提到前面
 $createdNew = $false
 $mutex = New-Object System.Threading.Mutex($true, 'ToneferryPhoneGUI', [ref]$createdNew)
@@ -106,7 +110,7 @@ function Invoke-LocalHttp([string]$url, [string]$method = 'GET', [string]$body =
 }
 
 function Get-TargetMs {
-    $t = Invoke-LocalHttp ('http://127.0.0.1:' + $webPort + '/api/config')
+    $t = Invoke-LocalHttp ('https://127.0.0.1:' + $webPort + '/api/config')
     if ($t) {
         try { return [int](($t | ConvertFrom-Json).targetMs) } catch {}
     }
@@ -115,7 +119,24 @@ function Get-TargetMs {
 
 function Set-TargetMs([int]$ms) {
     $body = ConvertTo-Json @{ targetMs = $ms } -Compress
-    Invoke-LocalHttp ('http://127.0.0.1:' + $webPort + '/api/config') 'POST' $body | Out-Null
+    Invoke-LocalHttp ('https://127.0.0.1:' + $webPort + '/api/config') 'POST' $body | Out-Null
+}
+
+function Ensure-Cert {
+    # 3089 用 HTTPS（手机浏览器只在安全上下文里给麦克风权限）
+    $certDir = Join-Path $dir 'll\cert'
+    $pfx = Join-Path $certDir 'phonelistener.pfx'
+    if (Test-Path -LiteralPath $pfx) { return }
+    try {
+        New-Item -ItemType Directory -Path $certDir -Force | Out-Null
+        $names = @('localhost', 'phonelistener.local')
+        $ip = Get-PrimaryIp
+        if ($ip) { $names += $ip }
+        $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=PhoneListener' -DnsName $names -KeyAlgorithm RSA -KeyLength 2048 -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddYears(10) -FriendlyName 'PhoneListener HTTPS' -KeyExportPolicy Exportable -ErrorAction Stop
+        $pw = ConvertTo-SecureString -String 'phonelistener' -Force -AsPlainText
+        Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $pw -ErrorAction Stop | Out-Null
+        Remove-Item -Path ("Cert:\CurrentUser\My\" + $cert.Thumbprint) -Force -ErrorAction SilentlyContinue
+    } catch {}
 }
 
 function Start-Services {
@@ -129,6 +150,7 @@ function Start-Services {
         if ($p) { $script:owned += $p }
     }
     if (-not (Test-Listening $webPort)) {
+        Ensure-Cert
         $oldPort2 = $env:PORT
         $env:PORT = [string]$webPort
         $p2 = Start-Process -FilePath $nodeExe -ArgumentList ('"' + (Join-Path $dir 'll\server.js') + '"') -WorkingDirectory (Join-Path $dir 'll') -WindowStyle Hidden -PassThru
@@ -287,10 +309,10 @@ function Update-Ui {
     if (($script:tick % 5) -eq 0 -or -not $lblUrl.Text) {
         $ip = Get-PrimaryIp
         if ($ip) {
-            $lblUrl.Text = 'http://' + $ip + ':' + $webPort + '/'
+            $lblUrl.Text = 'https://' + $ip + ':' + $webPort + '/'
             if ($script:qrIp -ne $ip) {
                 $script:qrIp = $ip
-                $url = 'http://' + $ip + ':' + $webPort + '/'
+                $url = 'https://' + $ip + ':' + $webPort + '/'
                 $script:qrPending = $true
             }
         } elseif (-not $lblUrl.Text) {
@@ -300,7 +322,7 @@ function Update-Ui {
     # 二维码由 Node 服务实时生成（/api/qr.png），取回后显示；不依赖 Python
     if ($script:qrPending -and $script:qrIp -and (Test-Listening $webPort)) {
         try {
-            $qurl = 'http://127.0.0.1:' + $webPort + '/api/qr.png?url=' + [uri]::EscapeDataString('http://' + $script:qrIp + ':' + $webPort + '/')
+            $qurl = 'https://127.0.0.1:' + $webPort + '/api/qr.png?url=' + [uri]::EscapeDataString('https://' + $script:qrIp + ':' + $webPort + '/')
             $req = [System.Net.HttpWebRequest]::Create($qurl)
             $req.Proxy = $null
             $req.Timeout = 800

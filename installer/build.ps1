@@ -1,9 +1,9 @@
-﻿# 构建单文件安装包 PhoneListener-Setup-<版本>.exe
+# 构建单文件安装包 PhoneListener-Setup-<版本>.exe
 # 依赖：Windows 自带的 .NET Framework 4.x 编译器 csc.exe（无需 Visual Studio）、项目根目录里已有的 Toneferry.exe 与 node.exe
 # 用法（在项目根目录执行）：
 #   powershell -ExecutionPolicy Bypass -File installer\build.ps1
 param(
-    [string]$Version = '1.0.1',
+    [string]$Version = '1.1.0',
     [string]$NodeExe = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -33,7 +33,15 @@ foreach ($f in 'gui.ps1', 'launch.vbs', 'uninstall.ps1', 'toneferry-icon.ico', '
     $p = Join-Path $root $f
     if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $payload $f) }
 }
-foreach ($f in 'server.js', 'player.html', 'qrcode.js', 'NoSleep.min.js') {
+# 编译麦克风播放助手 audiosink.exe（winmm waveOut）
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path -LiteralPath $csc)) { throw "找不到 csc.exe：$csc" }
+$sinkSrc = Join-Path $root 'll\audiosink.cs'
+$sinkExe = Join-Path $root 'll\audiosink.exe'
+& $csc /nologo /target:exe /platform:anycpu /optimize+ /codepage:65001 "/out:$sinkExe" $sinkSrc
+if ($LASTEXITCODE -ne 0) { throw "audiosink.cs 编译失败 ($LASTEXITCODE)" }
+
+foreach ($f in 'server.js', 'player.html', 'qrcode.js', 'NoSleep.min.js', 'audiosink.exe') {
     Copy-Item -LiteralPath (Join-Path $root "ll\$f") -Destination (Join-Path $payload "ll\$f")
 }
 
